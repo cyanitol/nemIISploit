@@ -825,6 +825,14 @@ def run_check(target: str, args) -> dict:
         }
     except (OSError, http.client.HTTPException, CheckError) as exc:
         result["notes"].append(f"baseline request failed: {exc}")
+        if isinstance(exc, ssl.SSLCertVerificationError) or \
+                "CERTIFICATE_VERIFY_FAILED" in str(exc):
+            result["notes"].append(
+                "TLS certificate verification failed (self-signed, expired, or "
+                "hostname-mismatched certificate). Re-run with --insecure (or -k) "
+                "to skip certificate checks; this does not weaken the check, "
+                "which relies on the response marker, not the certificate."
+            )
         result["result"] = "ERROR"
         return result
 
@@ -1140,8 +1148,8 @@ def parse_args(argv=None) -> argparse.Namespace:
                              "behind a reverse proxy or CDN; TLS SNI is unaffected)")
     parser.add_argument("--timeout", type=float, default=20.0,
                         help="per-request timeout (default: 20s)")
-    parser.add_argument("--insecure", action="store_true",
-                        help="disable TLS certificate verification")
+    parser.add_argument("--insecure", "-k", action="store_true",
+                        help="disable TLS certificate verification (curl-style -k)")
     parser.add_argument("--fingerprint-only", action="store_true",
                         help="only fingerprint the target; do not send the exploit")
     parser.add_argument("--dry-run", action="store_true",

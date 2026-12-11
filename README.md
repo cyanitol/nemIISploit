@@ -352,7 +352,7 @@ nemi --prefix app https://iis.example.com
 | `--prefix PATH` | Application path prefix (e.g. `app` for `/app`) |
 | `--marker MARKER` | Fixed 12-character marker (`[A-Za-z0-9_-]`); default random |
 | `--timeout SEC` | Per-request timeout, default 20 |
-| `--insecure` | Disable TLS certificate verification |
+| `--insecure` / `-k` | Disable TLS certificate verification (self-signed/expired certs) |
 | `--fingerprint-only` | Do not send the exploit request |
 | `--dry-run` | Print the request(s) without connecting |
 | `--json` | Machine-readable output |
@@ -447,6 +447,11 @@ the host directly.
 The baseline or every active request failed operationally (DNS, connection
 refused, TLS, timeout) after exhausting `--retries` attempts. Check the target
 and network path; raise `--retries` (up to 10) or `--timeout` for slow links.
+
+**TLS certificate errors:** targets in assessment scope often present
+self-signed, expired, or internal-CA certificates. Re-run with `--insecure`
+(or `-k`) to skip certificate verification — the check itself is unaffected,
+because it relies on the response marker, not on the certificate.
 
 ### Note on `X-AspNet-Version`
 
