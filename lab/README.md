@@ -20,6 +20,7 @@ fully unpatched - `nemi` reports it VULNERABLE in every mode.
 | `unattend/autounattend.xml` | OOBE answer file: computer name `NEMILAB`, `Administrator` / `LabPass123!`, runs `setup-lab.ps1` on first logon |
 | `unattend/setup-lab.ps1` | Installs IIS + ASP.NET 4.x features, disables updates/firewall, writes the starter page |
 | `vmctl.py` | QMP/HMP helper: `screenshot`, `key ctrl-alt-delete`, `type "text"`, mouse. For driving OOBE if unattend is skipped |
+| `patch-guest.ps1` | Patches the guest via Windows Update (installs the 2026-12 .NET Framework CU), logs to `C:\inetpub\wwwroot\patch-status.txt` |
 
 ## One-time setup
 
@@ -45,6 +46,8 @@ First boot walks OOBE (the answer file fills it in; if it stalls, drive it
 with `vmctl.py`), then `setup-lab.ps1` installs IIS. Wait for HTTP 200.
 Each subsequent boot reuses the overlay, so the VM stays unpatched.
 
+`DISK=<file> ./boot.sh` boots a different overlay (see below).
+
 ## Test
 
 ```sh
@@ -59,3 +62,36 @@ Notes from the live lab:
   console to recover.
 - Repeated marker sweeps against a single carrier path can poison it; the
   multi-carrier corpus self-heals because the limit is per carrier path.
+
+## Verify the patched path (NOT_VULNERABLE)
+
+To test the tool's negative result against a genuinely patched host without
+losing the unpatched VM, layer an overlay and patch a copy:
+
+```sh
+qemu-img create -f qcow2 -b overlay.qcow2 -F qcow2 patched.qcow2
+DISK=patched.qcow2 ./boot.sh
+```
+
+Then serve `patch-guest.ps1` to the guest and run it in an elevated
+PowerShell on the guest desktop (the guest reaches the host at `10.0.2.2`):
+
+```sh
+python3 -m http.server 8000          # on the host, from this directory
+# in the guest console:
+iex ((New-Object Net.WebClient).DownloadString('http://10.0.2.2:8000/patch-guest.ps1'))
+```
+
+It re-enables Windows Update, installs the 2026-12 .NET Framework cumulative
+update, and logs progress to `http://127.0.0.1:8080/patch-status.txt`.
+Measured on WS2019 + .NET 4.7.2: WU package **KB5139772** installs hotfix
+**KB5137290** (the fix listed by `nemi --show-patches`) and brings
+`System.Web.dll` to **4.7.4152.0**. After the reboot:
+
+- the exact marker request that returned `X-Marker` pre-patch now gets
+  HTTP 400 with no execution;
+- every `nemi` mode reports `NOT VULNERABLE` with exit code 0 (marker-first
+  probing means no proof payload is ever sent to the patched host).
+
+Boot the default overlay again to return to the unpatched lab
+(`patched.qcow2` only holds the patch experiment and can be deleted).

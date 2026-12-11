@@ -612,6 +612,12 @@ used to verify every mode of this tool end-to-end against a real target
 `127.0.0.1:8080` only. Use it to reproduce results safely instead of testing
 against production systems.
 
+The lab also documents the negative test: layering an overlay, installing the
+2026-12 .NET Framework cumulative update via Windows Update (KB5139772, which
+installs hotfix KB5137290 and brings `System.Web.dll` to 4.7.4152.0), and
+confirming that the same target then reports `NOT_VULNERABLE` with exit code 0
+from every mode.
+
 ---
 
 ## References
