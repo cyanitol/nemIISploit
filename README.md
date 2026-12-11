@@ -108,6 +108,34 @@ Use `--no-marker-probe` to send the selected proof payload directly instead.
 This is only useful if you have a specific reason to distrust the marker
 payload on a particular target.
 
+### Point-and-fire behavior (default)
+
+`nemi <url>` needs no tuning. Three automatic layers make that safe:
+
+- **Auto-depth** — every carrier is probed at the published depth 8 first. If the
+  round comes back all 404, the sweep escalates through depths 12, 16, 20, 6, 4, 3
+  (larger depths first: the app may live deeper). If every request was bounced
+  with a 400 that lacks ASP.NET indicators, it escalates shortest-first
+  (3, 4, 6, …) to test for a URL-length limit at an intermediary. Blocked or
+  server-error patterns are never re-tried — escalation cannot help there.
+  Passing `--depths` pins a fixed set and disables this.
+- **Auto-prefix** — the target URL's path is used as the application prefix
+  (`nemi https://host/app` tests `/app`; a trailing page filename is dropped;
+  `--prefix` overrides).
+- **Self-diagnosis** — when nothing executed, the response pattern is explained
+  instead of leaving you to guess:
+
+| Pattern | Verdict |
+|---|---|
+| Uniform 400 + ASP.NET headers + 11-byte `Bad Request` body | `NOT_VULNERABLE`, "December 2026 CU signature" (verified against a KB5139772-patched host) |
+| Uniform 400 from ASP.NET with any other body | `INCONCLUSIVE` — request validation/app filter fired before execution; verify patch level |
+| Uniform 400 **without** ASP.NET indicators | `INCONCLUSIVE` — rejected by an intermediary (WAF/proxy/gateway) or IIS itself; not evidence of patching |
+| Mixed 404/400 where the 400s are strictly longer requests | `INCONCLUSIVE` — URL-length limit at an intermediary; the scan cannot see the origin |
+| Baseline 404 and every probe 404 | `NOT_VULNERABLE` with a "nothing responded at this path — check the URL/prefix" note |
+
+The diagnosis and full notes are in the JSON output (`diagnosis`, `notes`) and in
+the human report.
+
 With `--body-marker`, the payload additionally calls `r.Write(...)` with the
 same value it puts in `X-Marker`, so the check also works behind proxies that
 strip custom response headers. The written value is prefixed with an ASCII quote
@@ -162,13 +190,20 @@ produce a false positive.
 The exploit must land on a compressed `default.aspx` in a WinSxS component whose name
 includes the .NET build version. The tool ships a corpus of **51 known component
 paths** (x86, amd64, arm64, including the older `netfx-aspnet_webadmin` 10.0.x /
-6.3.9600 carriers) and can try multiple traversal depths:
+6.3.9600 carriers) and adjusts the traversal depth automatically:
 
-- `--paths common` (default) tries 30 prioritized paths at depth 8.
-- `--paths all` tries all 51.
-- `--depths 8,12,16` tries each path at three depths.
+- **Default (point and fire)**: every carrier is probed at the published depth 8
+  first. If nothing responds, the sweep escalates through depths 12, 16, 20, 6, 4, 3
+  on its own - larger depths first when the application may simply live deeper,
+  shortest first when the evidence suggests a URL-length limit at an intermediary.
+- `--paths common` (default) tries 30 prioritized paths; `--paths all` tries all 51.
+- `--depths 8,12,16` pins a fixed depth set and disables the automatic escalation.
 - `--thorough` is shorthand for `--paths all --depths 8,12,16`.
 - `--paranoid` is shorthand for `--paths all --depths 8,12,16,20`.
+
+The application prefix is automatic too: `nemi https://iis.example.com/app` tests
+`/app` (a trailing page filename such as `/app/default.aspx` is dropped); an
+explicit `--prefix` overrides the URL path.
 
 If a target uses a carrier not in the corpus, get the exact name from the host and
 pass it with `--winsxs` or `--paths-file`:
@@ -186,18 +221,21 @@ false-negative mechanism except a WAF that answers deceptively:
 | Layer | What it handles | Default |
 |---|---|---|
 | Marker-first probing | Blocked proof commands (WSH/AppLocker/PowerShell policy) can no longer mask a vulnerable host | on |
+| Auto-depth escalation | Deeper site roots / wrong traversal depth — no manual `--depths` tuning | on (8 → 12,16,20,6,4,3) |
+| Auto-prefix | Applications under a sub-path — point nemi at the URL you have | on |
+| Self-diagnosis | Uniform 400/404 patterns are explained (patched CU, intermediary, URL-length limit, wrong path) and interference becomes `INCONCLUSIVE`, not a false negative | on |
 | `--body-marker` | Proxies/CDNs that strip the `X-Marker` response header | off |
 | `--retries N` | Transient connection errors, reset connections, TLS hiccups | 2 |
 | `--host HOST` | Virtual-host routing behind a reverse proxy or CDN (Host must match the vhost) | off |
 | `--paths common/all` | Carrier variance between .NET builds and architectures | common (30) |
-| `--depths` / `--thorough` / `--paranoid` | Deeper site roots and path-normalization differences | 8 |
-| `--max-requests` | Safety cap; truncation forces `INCONCLUSIVE`, never a silent negative | 300 |
+| `--depths` / `--thorough` / `--paranoid` | Pin a fixed depth set or widen coverage | auto |
+| `--max-requests` | Safety cap; truncation forces `INCONCLUSIVE`, never a silent negative | 500 |
 | `--delay` | Rate-limited environments (HTTP 429) | 0 |
 
 Recommended tiers:
 
 ```bash
-# 1. Fast triage (30 carriers, depth 8, marker PoC)
+# 1. Point and fire (auto-depth, auto-prefix, self-diagnosing)
 nemi https://iis.example.com
 
 # 2. Standard assessment (proof + header/body oracles + retries)
@@ -318,10 +356,12 @@ treated as `http://`.
 
 ### Sub-application
 
-The default check targets the site root. For an application under `/app`:
+The target URL's path is used as the application prefix automatically:
 
 ```bash
-nemi --prefix app https://iis.example.com
+nemi https://iis.example.com/app           # tests /app
+nemi https://iis.example.com/app/default.aspx   # page filename dropped -> /app
+nemi --prefix other https://iis.example.com/app # explicit --prefix overrides
 ```
 
 ### Options
@@ -334,18 +374,18 @@ nemi --prefix app https://iis.example.com
 | `--paths {common,all}` | WinSxS corpus: 30 prioritized paths (default) or all 51 |
 | `--paths-file FILE` | Load a custom WinSxS component list |
 | `--winsxs PATH` | Additional WinSxS component path to try (repeatable) |
-| `--depths LIST` | Comma-separated traversal depths (default: `8`; e.g. `8,12,16`) |
+| `--depths LIST` | Pin a fixed set of traversal depths (default: automatic — depth 8 first, then `12,16,20,6,4,3` when nothing responds) |
 | `--thorough` | Shorthand for `--paths all --depths 8,12,16` |
 | `--paranoid` | Maximum coverage: `--paths all --depths 8,12,16,20` |
 | `--no-marker-probe` | Send the selected proof directly instead of probing with the marker PoC first |
 | `--body-marker` | Also write the marker/proof value into the response body (survives header-stripping proxies) |
 | `--retries N` | Retries per request on connection errors (default: 2; 0–10) |
 | `--host HOST` | Override the Host header for virtual-host routing behind a proxy/CDN |
-| `--max-requests N` | Safety cap on exploit attempts per target (default: 300) |
+| `--max-requests N` | Safety cap on exploit attempts per target (default: 500) |
 | `--max-component N` | Decoded VB payload ceiling (default: 254 — the `#ExternalSource` filename limit measured on real targets) |
 | `--delay SEC` | Sleep between attempts (default: 0) |
 | `--no-stop` | Continue enumerating after the first vulnerable result |
-| `--prefix PATH` | Application path prefix (e.g. `app` for `/app`) |
+| `--prefix PATH` | Application path prefix; default: derived from the target URL's path |
 | `--marker MARKER` | Fixed 12-character marker (`[A-Za-z0-9_-]`); default random |
 | `--timeout SEC` | Per-request timeout, default 20 |
 | `--insecure` / `-k` | Disable TLS certificate verification (self-signed/expired certs) |
@@ -376,8 +416,10 @@ nemi --prefix app https://iis.example.com
 | `marker_probe` | `true` when the marker-first strategy was used (all non-marker modes unless `--no-marker-probe`) |
 | `body_marker` | `true` when `--body-marker` was used |
 | `execution_context` | Proof output (whoami line, hostname, hotfix ID, ...); `null` when the proof returned nothing or was not sent |
-| `checks[]` | One entry per request: `phase` (`probe`/`proof`), `mode`, `winsxs`, `depth`, `status`, `classification`, `marker_found`, `body_hit`, `marker_header`, `note`, `response_headers` (credentials redacted) |
-| `notes` | Human-readable explanations: blocked proof commands, WAF blocks, truncation, ignored URL path |
+| `checks[]` | One entry per request: `phase` (`probe`/`proof`), `mode`, `winsxs`, `depth`, `request_target`, `status`, `classification`, `marker_found`, `body_hit`, `marker_header`, `note`, `response_headers` (credentials redacted) |
+| `diagnosis` | `patched-signature`, `aspnet-rejected`, `rejected-before-aspnet`, `url-length-limit`, `no-app-at-path`, or `null` |
+| `auto_depth` | `true` when the automatic depth escalation was active |
+| `notes` | Human-readable explanations: diagnoses, blocked proof commands, WAF blocks, truncation, prefix overrides |
 | `truncated` | `true` when `--max-requests` stopped enumeration early |
 | `baseline` / `aspnet_detected` / `aspnet_version` | Fingerprint from the initial benign request |
 
@@ -419,18 +461,26 @@ corpus/depths. This is consistent with:
 - a WAF/proxy that returned a deceptive 200/404 without passing the request to IIS, or
 - a carrier path/depth not covered by the attempted set.
 
-It is **not** proof of patching by itself. In non-marker modes it means the
-marker probe (not just the proof command) found no execution on any attempted
-carrier/depth, which is strong evidence — but still confirm the patch level on
-the host (see below). If the first pass used the common set, re-run with
-`--paths all --paranoid`, and add `--body-marker` in case a proxy strips the
-`X-Marker` header.
+It is **not** proof of patching by itself — read the printed diagnosis. A
+uniform 400 carrying ASP.NET indicators and an 11-byte `Bad Request` body is
+the verified December 2026 CU signature and can be trusted as patched. In
+non-marker modes it means the marker probe (not just the proof command) found
+no execution on any attempted carrier/depth, which is strong evidence — but
+still confirm the patch level on the host (see below). If the first pass used
+the common set, re-run with `--paths all --paranoid`, and add `--body-marker`
+in case a proxy strips the `X-Marker` header.
 
 ### `INCONCLUSIVE`
 
 The check could not decide. Common causes:
 
 - HTTP 403/429 — a WAF, reverse proxy, or rate limiter blocked the request,
+- HTTP 400 without ASP.NET indicators — an intermediary rejected the exploit
+  request before it reached IIS (self-diagnosis: `rejected-before-aspnet`),
+- HTTP 400 from ASP.NET that does not match the December 2026 CU signature
+  (self-diagnosis: `aspnet-rejected`),
+- a URL-length limit at an intermediary (`url-length-limit`: short requests
+  reach the origin, long ones are bounced),
 - an `X-Marker` header with an unexpected value (another scanner or proxy),
 - the enumeration was truncated by `--max-requests`,
 - a connection/TLS error.

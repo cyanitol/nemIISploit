@@ -21,6 +21,7 @@ fully unpatched - `nemi` reports it VULNERABLE in every mode.
 | `unattend/setup-lab.ps1` | Installs IIS + ASP.NET 4.x features, disables updates/firewall, writes the starter page |
 | `vmctl.py` | QMP/HMP helper: `screenshot`, `key ctrl-alt-delete`, `type "text"`, mouse. For driving OOBE if unattend is skipped |
 | `patch-guest.ps1` | Patches the guest via Windows Update (installs the 2026-12 .NET Framework CU), logs to `C:\inetpub\wwwroot\patch-status.txt` |
+| `gate.py` | Simulates a length-limiting intermediary in front of the VM (empty-body 400 over N bytes) to exercise the tool's self-diagnosis |
 
 ## One-time setup
 
@@ -95,3 +96,16 @@ Measured on WS2019 + .NET 4.7.2: WU package **KB5139772** installs hotfix
 
 Boot the default overlay again to return to the unpatched lab
 (`patched.qcow2` only holds the patch experiment and can be deleted).
+
+## Intermediary simulation (self-diagnosis test)
+
+`gate.py` forwards to the VM but rejects request-targets over a byte limit with
+an Envoy-style empty 400, so you can verify the tool's auto-depth escalation and
+diagnosis against a real origin:
+
+```sh
+python3 gate.py 8081 510 &     # depth-3 requests (495 B) pass, 545 B ones bounce
+nemi --yes http://127.0.0.1:8081/          # -> VULNERABLE at depth 3 (self-healed)
+python3 gate.py 8082 490 &     # nothing passes
+nemi --yes http://127.0.0.1:8082/          # -> INCONCLUSIVE, diagnosis: rejected-before-aspnet
+```
